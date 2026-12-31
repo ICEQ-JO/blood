@@ -224,8 +224,36 @@ test "utf-8 BOM after a numeric literal reports the BOM span instead of a suffix
         ("1foo", "expected decimal integer with optional integer suffix"),
         ("1.0foo", "expected `f32` or `f64` after a floating literal"),
         ("0x", "expected hex digits"),
-        ("0x1foo", "expected decimal integer with optional integer suffix"),
+        ("0x1foo", "expected hex digits with an optional integer suffix"),
         ("1_u32", "expected a digit after `_`"),
+    ] {
+        assert try { parse_lex(src)?; false } catch { Rejected { diags } =>
+            diags.len() == 1 && diags[0].code is Code.Syntax
+                && refusal_word(diags[0]) == word
+        }
+    }
+}
+
+test "a radix literal refuses a digit its radix has no room for at that digit" {
+    for (src, at, word) in [
+        ("0b12", 3u32, "`2` is not a valid binary digit"),
+        ("0b1019", 5u32, "`9` is not a valid binary digit"),
+        ("0B12u8", 3u32, "`2` is not a valid binary digit"),
+        ("0o78", 3u32, "`8` is not a valid octal digit"),
+        ("0O18", 3u32, "`8` is not a valid octal digit"),
+    ] {
+        assert try { parse_lex(src)?; false } catch { Rejected { diags } =>
+            diags.len() == 1 && diags[0].code is Code.Syntax
+                && refusal_span(diags[0]) == (at, at)
+                && refusal_word(diags[0]) == word
+        }
+    }
+    for (src, word) in [
+        ("0b2", "expected binary digits"),
+        ("0o9", "expected octal digits"),
+        ("0o7f", "expected octal digits with an optional integer suffix"),
+        ("0b1_f32", "expected binary digits with an optional integer suffix"),
+        ("0x1foo", "expected hex digits with an optional integer suffix"),
     ] {
         assert try { parse_lex(src)?; false } catch { Rejected { diags } =>
             diags.len() == 1 && diags[0].code is Code.Syntax
@@ -356,7 +384,7 @@ test "lexer accepts binary, octal, and uppercase radix integer literals" {
     assert lex_number_unsigned_ok("0X7fi8")
     for text in [
         "0b", "0B", "0o", "0O", "0X", "0b_1", "0B_1", "0o_7", "0O_7", "0X_1",
-        "0b2", "0b12", "0B12", "0o8", "0o78", "0O78", "0Xg",
+        "0b2", "0o8", "0Xg",
         "0b10f32", "0o7f64", "0b10e1", "0o7e1", "0b10f16",
         "0b10000000i8", "0o200i8", "0X80i8", "0b1_0000_0000u8", "0o400u8",
         "0b10000000000000000000000000000000000000000000000000000000000000000",
@@ -365,6 +393,9 @@ test "lexer accepts binary, octal, and uppercase radix integer literals" {
         assert lex_refused_at(text, 0)
     }
     for text in ["0b1_", "0B1_", "0o7_", "0O7_", "0X1_", "0b1_u8", "0o7_u8", "0X1_u8"] {
+        assert lex_refused_at(text, 3)
+    }
+    for text in ["0b12", "0B12", "0o78", "0O78"] {
         assert lex_refused_at(text, 3)
     }
     for text in ["-0b", "-0o", "-0X", "-0b1000_0001i8", "-0o201i8", "-0X81i8"] {

@@ -337,7 +337,7 @@ pub fn integer_magnitude_limit(suffix: str, negative: bool) -> Option<u64> {
 /// expr_primary rechecks a binary RHS without that allowance. Unsuffixed and unsigned maxima
 /// are not reduced by a preceding subtraction.
 priv fn lex_suffix_limit(
-    src: str, bytes: [u8], lo: u64, split: u64, hi: u64, sign: NumberContext,
+    src: str, bytes: [u8], lo: u64, split: u64, hi: u64, sign: NumberContext, radix: u8,
 ) -> u64 fails { Rejected } {
     if split == hi { return std.u64.MAX }
     if !std.text.is_char_boundary(src, split) || !std.text.is_char_boundary(src, hi) { fail parse_gap(split.to_u32(), "invalid UTF-8 byte sequence") }
@@ -346,7 +346,11 @@ priv fn lex_suffix_limit(
         Option.Some(limit) => limit,
         Option.None => {
             reject_suffix_bom(bytes, split, hi)?
-            fail parse_gap(lo.to_u32(), "expected decimal integer with optional integer suffix")
+            let msg: str = if radix == 16u8 { "expected hex digits with an optional integer suffix" }
+                else if radix == 8u8 { "expected octal digits with an optional integer suffix" }
+                else if radix == 2u8 { "expected binary digits with an optional integer suffix" }
+                else { "expected decimal integer with optional integer suffix" }
+            fail parse_gap(lo.to_u32(), msg)
         }
     }
     let negative = match sign {
@@ -381,7 +385,12 @@ priv fn lex_radix(
         let msg: str = if radix == 16u8 { "expected hex digits" } else if radix == 8u8 { "expected octal digits" } else { "expected binary digits" }
         fail parse_gap(lo.to_u32(), msg)
     }
-    let limit = lex_suffix_limit(src, bytes, lo, split, hi, sign)?
+    if split < hi && bytes[split] >= '0' && bytes[split] <= '9' {
+        let d = std.text.from_scalar(bytes[split].to_u32())
+        let kind: str = if radix == 8u8 { "octal" } else { "binary" }
+        fail parse_gap(split.to_u32(), "`${d}` is not a valid ${kind} digit")
+    }
+    let limit = lex_suffix_limit(src, bytes, lo, split, hi, sign, radix)?
     if bytes[split - 1u64] == '_' {
         let msg: str = if radix == 16u8 { "expected hex digit after `_`" } else if radix == 8u8 { "expected octal digit after `_`" } else { "expected binary digit after `_`" }
         fail parse_gap((split - 1u64).to_u32(), msg)
@@ -443,7 +452,7 @@ priv fn lex_decimal(
             reject_suffix_bom(bytes, split, hi)?
             fail parse_gap((split - 1u64).to_u32(), "expected a digit after `_`")
         }
-        lex_integer_digits(bytes, lo, split, lex_suffix_limit(src, bytes, lo, split, hi, sign)?)?
+        lex_integer_digits(bytes, lo, split, lex_suffix_limit(src, bytes, lo, split, hi, sign, 10u8)?)?
     }
     hi
 }
