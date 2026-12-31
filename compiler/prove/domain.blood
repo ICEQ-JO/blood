@@ -29,12 +29,23 @@ priv struct ElemCopyHolder {
     priv def_ii: u64,
 }
 
+/// Exact unsigned wrapping subtraction `root == (lhs - rhs) mod 2^bits` for an immutable root.
+@derive(Copy)
+priv struct WrapSub {
+    priv bits: u8,
+    priv lhs: Aff,
+    priv rhs: Aff,
+}
+
 pub struct BirPool {
     pub base_ranges: Vec<Option<Span>>
     pub len_of: Vec<Option<Aff>>
     pub rem_of: Vec<Option<(Aff, i64)>>
     pub add_of: Vec<Option<(Aff, Aff)>> = []
     pub wrap_add_of: Vec<Option<(Aff, Aff)>> = []
+    /// Keyed by immutable root id so short-circuit `&&`/`||` guards keep `IntSubWrap` origins
+    /// across `vb_rewind`, and branch narrowing visits only spans changed by the guard.
+    priv wrap_sub_of: Map<u32, WrapSub> = Map.new()
     pub bools: BoolArena
     priv field_val: Vec<(u64, u32)> = []
     priv field_val_head: Vec<u32> = []

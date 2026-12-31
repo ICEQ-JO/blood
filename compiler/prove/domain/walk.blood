@@ -553,8 +553,18 @@ priv fn vb_commit(mut env: BirEnv, m: BirMark) {
 
 priv fn vb_edge_guard(mut env: BirEnv, mut pool: BirPool, gid: u32) -> bool {
     let mark = vb_mark(mut env)
-    if facts_apply_bool_with(mut env.facts, pool.bools, gid, true, 0, mut pool.sc) || (env.nz_bounds.len() > 0 && vb_discharge_nz(mut env.facts, env.nz_bounds, mut pool.sc)) { vb_rewind(mut env, mark); true }
-    else { vb_commit(mut env, mark); false }
+    let bad = facts_apply_bool_with(mut env.facts, pool.bools, gid, true, 0, mut pool.sc)
+        || (pool.wrap_sub_of.len() > 0u64
+            && discharge_wrap_sub(mut env.facts, pool.wrap_sub_of, mark.su, mut pool.sc))
+        || (env.nz_bounds.len() > 0
+            && vb_discharge_nz(mut env.facts, env.nz_bounds, mut pool.sc))
+    if bad {
+        vb_rewind(mut env, mark)
+        true
+    } else {
+        vb_commit(mut env, mark)
+        false
+    }
 }
 
 priv fn vb_clone_sub_rels(rels: Vec<SubRel>, from: u64) -> Vec<SubRel> {

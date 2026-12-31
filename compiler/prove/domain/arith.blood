@@ -21,6 +21,113 @@ priv fn vb_clamp_aff_u_hi(mut sc: DiffScratch, mut env: BirEnv, aff: Aff, bits: 
     }
 }
 
+priv const MAX_WRAP_SUB_PASSES: u64 = 8u64
+
+@derive(Copy)
+priv enum WrapSubStep {
+    Unchanged,
+    Changed,
+    Conflict,
+}
+
+/// Exact contiguous unsigned range of `lhs` when `(lhs - rhs) mod 2^bits` lies in `diff` and the
+/// subtrahend lies in `rhs`, or `.None` when the image wraps across zero or covers the full width.
+priv fn wrap_sub_lhs_bounds(
+    bits: u8,
+    diff: UnsignedSpan,
+    rhs: UnsignedSpan,
+) -> Option<UnsignedSpan> {
+    if bits == 0u8 || bits > 64u8 || diff.lo > diff.hi || rhs.lo > rhs.hi { return .None }
+    let umax = unsigned_max(bits)
+    if diff.hi > umax || rhs.hi > umax { return .None }
+    if diff.lo == 0u64 && diff.hi == umax { return .None }
+    // No wrap: diff + rhs <= umax for every pair, so lhs == diff + rhs.
+    if diff.hi <= umax - rhs.hi {
+        return .Some(UnsignedSpan { lo: diff.lo + rhs.lo, hi: diff.hi + rhs.hi })
+    }
+    // Always wraps once: 2^bits <= diff + rhs <= 2 * umax, so lhs == diff + rhs - 2^bits.
+    if diff.lo > umax - rhs.lo {
+        let lo = diff.lo - (umax - rhs.lo) - 1u64
+        let hi = diff.hi - (umax - rhs.hi) - 1u64
+        return .Some(UnsignedSpan { lo, hi })
+    }
+    .None
+}
+
+priv fn tighten_wrap_sub_lhs(mut facts: FlowFacts, root_id: u32, entry: WrapSub) -> WrapSubStep {
+    if entry.lhs.scale != 1 || entry.rhs.scale < 1 { return .Unchanged }
+    let span_count = facts.spans.len()
+    let root_idx = root_id.to_u64()
+    let lhs_idx = entry.lhs.root.to_u64()
+    if root_idx >= span_count || lhs_idx >= span_count { return .Unchanged }
+    let .Some(.Unsigned { bits: diff_bits, lo: diff_lo, hi: diff_hi }) = facts.spans[root_idx]
+        else { return .Unchanged }
+    if diff_bits != entry.bits { return .Unchanged }
+    let .Some(.Unsigned { bits: rhs_bits, lo: rhs_lo, hi: rhs_hi }) =
+        FlowFacts.aff_span(facts, entry.rhs) else { return .Unchanged }
+    if rhs_bits != entry.bits { return .Unchanged }
+    let .Some(.Unsigned { bits: lhs_bits, .. }) =
+        FlowFacts.aff_span(facts, entry.lhs) else { return .Unchanged }
+    if lhs_bits != entry.bits { return .Unchanged }
+    let diff = UnsignedSpan { lo: diff_lo, hi: diff_hi }
+    let rhs = UnsignedSpan { lo: rhs_lo, hi: rhs_hi }
+    let .Some(bound) = wrap_sub_lhs_bounds(entry.bits, diff, rhs) else { return .Unchanged }
+    let .Some(cur) = facts.spans[lhs_idx] else { return .Unchanged }
+    let target: Span = .Unsigned { bits: entry.bits, lo: bound.lo, hi: bound.hi }
+    let next = cur
+    let narrowed = false
+    match tighten_spans(target, 0, next, entry.lhs.offset, .Inclusive) {
+        .Conflict => return .Conflict
+        .Narrowed { b: .Some(nb), .. } => {
+            next = nb
+            narrowed = true
+        }
+        .Same | .Narrowed => ()
+    }
+    match tighten_spans(next, entry.lhs.offset, target, 0, .Inclusive) {
+        .Conflict => return .Conflict
+        .Narrowed { a: .Some(na), .. } => {
+            next = na
+            narrowed = true
+        }
+        .Same | .Narrowed => ()
+    }
+    if !narrowed { return .Unchanged }
+    FlowFacts.set_span(mut facts, lhs_idx, .Some(next))
+    .Changed
+}
+
+/// Narrow `lhs` for recorded unsigned `IntSubWrap` roots whose spans changed since `undo_from`.
+/// Requires `facts.tracking` (held by `vb_edge_guard`'s `vb_mark`). Returns `true` on conflict;
+/// stopping at `MAX_WRAP_SUB_PASSES` leaves only implied bounds and never signals a conflict.
+priv fn discharge_wrap_sub(
+    mut facts: FlowFacts,
+    wrap_sub_of: Map<u32, WrapSub>,
+    undo_from: u64,
+    mut scratch: DiffScratch,
+) -> bool {
+    if wrap_sub_of.len() == 0u64 || !facts.tracking { return false }
+    let cursor = undo_from
+    for _pass: u64 in 0..MAX_WRAP_SUB_PASSES {
+        let end = facts.span_undo.len()
+        if cursor >= end { return false }
+        let changed = false
+        while cursor < end {
+            let root_id = facts.span_undo.items.get(cursor).0
+            cursor += 1u64
+            let .Some(entry) = wrap_sub_of.get_cloned(root_id) else { continue }
+            match tighten_wrap_sub_lhs(mut facts, root_id, entry) {
+                .Conflict => return true
+                .Changed => { changed = true }
+                .Unchanged => ()
+            }
+        }
+        if !changed { return false }
+        if FlowFacts.propagate_edges_with(mut facts, mut scratch) { return true }
+    }
+    false
+}
+
 /// Exact `offset - amount` clamped to `std.i64.MIN` on underflow, staying monotone as `amount` grows.
 priv fn sub_i64_u64_floor(offset: i64, amount: u64) -> i64 {
     let biased = bias_i64(offset)
@@ -237,9 +344,18 @@ priv fn vb_transfer_bin(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunctio
                             vb_set_reg(mut env, dst, Aff { root: prev, offset: 0 })
                             return
                         }
+                        let before = pool.base_ranges.len()
                         vb_fresh_reg(types, f, mut pool, mut env, dst)
-                        if env.wrap_gvn.len() < MAX_GVN_RELS && vb_reg(env, dst) is .Some(dv) && dv.scale == 1 && dv.offset == 0 {
-                            env.wrap_gvn.push((dv.root, wtag, bits, la, ra))
+                        if vb_reg(env, dst) is .Some(dv) && dv.scale == 1 && dv.offset == 0 {
+                            if env.wrap_gvn.len() < MAX_GVN_RELS {
+                                env.wrap_gvn.push((dv.root, wtag, bits, la, ra))
+                            }
+                            if wtag == 1u8 && dv.root.to_u64() >= before
+                                && la.scale == 1 && ra.scale >= 1
+                            {
+                                let entry = WrapSub { bits, lhs: la, rhs: ra }
+                                pool.wrap_sub_of.insert(dv.root, entry)
+                            }
                         }
                         return
                     }
