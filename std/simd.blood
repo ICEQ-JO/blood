@@ -2,7 +2,8 @@
 /// own operators and work lane by lane (`+ - *` checked per lane, as for scalars, or wrapping
 /// under `@overflow(wrap)`; `/` is IEEE-754 for floats and traps on integer zero or signed
 /// overflow); `== != < <= > >=` compare lane by lane into `simd<bool, N>`, where
-/// `& | ^ !` combine masks and `bitmask`/`any`/`all`/`select` read them (with zero raw-byte-to-mask
+/// `& | ^ !` combine masks, `from_bitmask` builds one from an integer, and
+/// `bitmask`/`any`/`all`/`select` read them (with zero raw-byte-to-mask
 /// reinterpretation, preserving the `0x00`/`0x01` mask invariant across LLVM and the BIR VM).
 /// Each shape has its own companion namespace, `std.simd.u8x32` for `simd<u8, 32>`, until a
 /// function can be generic over a lane count. A vector is stored exactly as its `[T; N]`,
@@ -459,6 +460,8 @@ pub fn std.simd.u8x64.compress(v: simd<u8, 64>, mask: simd<bool, 64>) -> simd<u8
 
 /// Bit `i` (`0..2`) is 1 where lane `i` of `m` is `true`; bits `2..32` are 0.
 pub fn std.simd.boolx2.bitmask(m: simd<bool, 2>) -> u32 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..2`) is `true` where bit `i` of `mask` is 1; bits `2..32` are ignored.
+pub fn std.simd.boolx2.from_bitmask(mask: u32) -> simd<bool, 2> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx2.splat(x: bool) -> simd<bool, 2> = @intrinsic("simd_splat");
 pub fn std.simd.boolx2.from_array(a: [bool; 2]) -> simd<bool, 2> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx2.to_array(m: simd<bool, 2>) -> [bool; 2] = @intrinsic("simd_to_array");
@@ -469,6 +472,8 @@ pub fn std.simd.boolx2.lane(m: simd<bool, 2>, i: u64) -> bool = @intrinsic("simd
 
 /// Bit `i` (`0..4`) is 1 where lane `i` of `m` is `true`; bits `4..32` are 0.
 pub fn std.simd.boolx4.bitmask(m: simd<bool, 4>) -> u32 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..4`) is `true` where bit `i` of `mask` is 1; bits `4..32` are ignored.
+pub fn std.simd.boolx4.from_bitmask(mask: u32) -> simd<bool, 4> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx4.splat(x: bool) -> simd<bool, 4> = @intrinsic("simd_splat");
 pub fn std.simd.boolx4.from_array(a: [bool; 4]) -> simd<bool, 4> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx4.to_array(m: simd<bool, 4>) -> [bool; 4] = @intrinsic("simd_to_array");
@@ -478,6 +483,8 @@ pub fn std.simd.boolx4.lane(m: simd<bool, 4>, i: u64) -> bool = @intrinsic("simd
 
 /// Bit `i` (`0..8`) is 1 where lane `i` of `m` is `true`; bits `8..32` are 0.
 pub fn std.simd.boolx8.bitmask(m: simd<bool, 8>) -> u32 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..8`) is `true` where bit `i` of `mask` is 1; bits `8..32` are ignored.
+pub fn std.simd.boolx8.from_bitmask(mask: u32) -> simd<bool, 8> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx8.splat(x: bool) -> simd<bool, 8> = @intrinsic("simd_splat");
 pub fn std.simd.boolx8.from_array(a: [bool; 8]) -> simd<bool, 8> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx8.to_array(m: simd<bool, 8>) -> [bool; 8] = @intrinsic("simd_to_array");
@@ -487,6 +494,9 @@ pub fn std.simd.boolx8.lane(m: simd<bool, 8>, i: u64) -> bool = @intrinsic("simd
 
 /// Bit `i` (`0..16`) is 1 where lane `i` of `m` is `true`; bits `16..32` are 0.
 pub fn std.simd.boolx16.bitmask(m: simd<bool, 16>) -> u32 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..16`) is `true` where bit `i` of `mask` is 1; bits `16..32` are ignored.
+pub fn std.simd.boolx16.from_bitmask(mask: u32)
+    -> simd<bool, 16> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx16.splat(x: bool) -> simd<bool, 16> = @intrinsic("simd_splat");
 pub fn std.simd.boolx16.from_array(a: [bool; 16]) -> simd<bool, 16> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx16.to_array(m: simd<bool, 16>) -> [bool; 16] = @intrinsic("simd_to_array");
@@ -502,6 +512,9 @@ pub fn std.simd.boolx16.lane(m: simd<bool, 16>, i: u64) -> bool = @intrinsic("si
 
 /// Bit `i` (`0..32`) is 1 where lane `i` of `m` is `true`.
 pub fn std.simd.boolx32.bitmask(m: simd<bool, 32>) -> u32 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..32`) is `true` where bit `i` of `mask` is 1.
+pub fn std.simd.boolx32.from_bitmask(mask: u32)
+    -> simd<bool, 32> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx32.splat(x: bool) -> simd<bool, 32> = @intrinsic("simd_splat");
 pub fn std.simd.boolx32.from_array(a: [bool; 32]) -> simd<bool, 32> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx32.to_array(m: simd<bool, 32>) -> [bool; 32] = @intrinsic("simd_to_array");
@@ -514,6 +527,9 @@ pub fn std.simd.boolx32.lane(m: simd<bool, 32>, i: u64) -> bool = @intrinsic("si
 
 /// Bit `i` (`0..64`) is 1 where lane `i` of `m` is `true`.
 pub fn std.simd.boolx64.bitmask(m: simd<bool, 64>) -> u64 = @intrinsic("simd_movemask");
+/// Lane `i` (`0..64`) is `true` where bit `i` of `mask` is 1.
+pub fn std.simd.boolx64.from_bitmask(mask: u64)
+    -> simd<bool, 64> = @intrinsic("simd_from_bitmask");
 pub fn std.simd.boolx64.splat(x: bool) -> simd<bool, 64> = @intrinsic("simd_splat");
 pub fn std.simd.boolx64.from_array(a: [bool; 64]) -> simd<bool, 64> = @intrinsic("simd_from_array");
 pub fn std.simd.boolx64.to_array(m: simd<bool, 64>) -> [bool; 64] = @intrinsic("simd_to_array");

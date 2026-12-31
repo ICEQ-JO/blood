@@ -1812,6 +1812,83 @@ test "boolx2, boolx4, boolx8, boolx16, boolx32, and boolx64 masks match exhausti
     }
 }
 
+priv fn mask_lanes_ok(got: [bool], bits: u64) -> bool {
+    for i in 0..got.len() {
+        if got[i] != (((bits >> i) & 1u64) != 0u64) { return false }
+    }
+    true
+}
+
+priv fn from_bitmask_all_ok(raw: u64) -> bool {
+    let r32 = raw.to_u32()
+    let m2 = std.simd.boolx2.from_bitmask(r32)
+    let m4 = std.simd.boolx4.from_bitmask(r32)
+    let m8 = std.simd.boolx8.from_bitmask(r32)
+    let m16 = std.simd.boolx16.from_bitmask(r32)
+    let m32 = std.simd.boolx32.from_bitmask(r32)
+    let m64 = std.simd.boolx64.from_bitmask(raw)
+    let (w2, w4, w8, w16) = (r32 & 0x3u32, r32 & 0xfu32, r32 & 0xffu32, r32 & 0xffffu32)
+    let ok2 = m2.bitmask() == w2 && (!m2).bitmask() == (w2 ^ 0x3u32)
+        && m2.any() == (w2 != 0u32) && m2.all() == (w2 == 0x3u32)
+        && mask_lanes_ok(m2.to_array(), raw)
+    let ok4 = m4.bitmask() == w4 && (!m4).bitmask() == (w4 ^ 0xfu32)
+        && m4.any() == (w4 != 0u32) && m4.all() == (w4 == 0xfu32)
+        && mask_lanes_ok(m4.to_array(), raw)
+    let ok8 = m8.bitmask() == w8 && (!m8).bitmask() == (w8 ^ 0xffu32)
+        && m8.any() == (w8 != 0u32) && m8.all() == (w8 == 0xffu32)
+        && mask_lanes_ok(m8.to_array(), raw)
+    let ok16 = m16.bitmask() == w16 && (!m16).bitmask() == (w16 ^ 0xffffu32)
+        && m16.any() == (w16 != 0u32) && m16.all() == (w16 == 0xffffu32)
+        && mask_lanes_ok(m16.to_array(), raw)
+    let ok32 = m32.bitmask() == r32 && (!m32).bitmask() == ~r32
+        && m32.any() == (r32 != 0u32) && m32.all() == (r32 == std.u32.MAX)
+        && mask_lanes_ok(m32.to_array(), raw)
+    let ok64 = m64.bitmask() == raw && (!m64).bitmask() == ~raw
+        && m64.any() == (raw != 0u64) && m64.all() == (raw == std.u64.MAX)
+        && mask_lanes_ok(m64.to_array(), raw)
+    if !(ok2 && ok4 && ok8 && ok16 && ok32 && ok64) { return false }
+    let s16 = m16.select_u8(0xaau8, 0x55u8)
+    let s32 = m32.select_u8(0xaau8, 0x55u8)
+    let s64 = m64.select_u8(0xaau8, 0x55u8)
+    (s16 == 0xaau8).bitmask() == w16
+        && (s32 == 0xaau8).bitmask() == r32
+        && (s64 == 0xaau8).bitmask() == raw
+}
+
+priv fn run_from_bitmask_const() -> bool {
+    let cases: [u64; 8] = [
+        0u64, std.u64.MAX, 0xffff_fffcu64, 0xffff_0000u64,
+        0x5555_5555_5555_5555u64, 0xaaaa_aaaa_aaaa_aaaau64,
+        0x8000_0000_0000_0001u64, 0xdead_beef_cafe_babeu64,
+    ]
+    for c in cases {
+        if !from_bitmask_all_ok(c) { return false }
+    }
+    true
+}
+
+priv const VM_FROM_BITMASK_OK: bool = run_from_bitmask_const()
+
+test "boolx2/4/8/16/32/64 from_bitmask inverts bitmask, ignores high bits, and matches VM" {
+    assert VM_FROM_BITMASK_OK
+    assert run_from_bitmask_const()
+    // Exhaustive 0..256 for boolx2/4/8, both clean and with dirty high bits in 8..32.
+    for b in 0u64..256u64 {
+        assert from_bitmask_all_ok(std.u64.black_box(b))
+        assert from_bitmask_all_ok(std.u64.black_box(0xffff_ff00u64 | b))
+        assert from_bitmask_all_ok(std.u64.black_box(0xdead_be00u64 | b))
+    }
+    for i in 0u64..64u64 {
+        let one = 1u64 << i
+        assert from_bitmask_all_ok(std.u64.black_box(one))
+        assert from_bitmask_all_ok(std.u64.black_box(~one))
+    }
+    let rng = std.rand.seeded(0xa409_3822_299f_31d0u64)
+    for _ in 0..64 {
+        assert from_bitmask_all_ok(std.u64.black_box(rng.next()))
+    }
+}
+
 test "u32x4/8, i8x16/32/64, i16x8/16, and i32x4/8/16 SIMD companions cover min, max, sat, wrap, popcount, rotate, and clamp edges" {
     let a4 = std.simd.u32x4.from_array([0, 0x7fff_ffff, 0x8000_0000, std.u32.MAX])
     let b4 = std.simd.u32x4.from_array([std.u32.MAX, 0x8000_0000, 0x7fff_ffff, 1])
