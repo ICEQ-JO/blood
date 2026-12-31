@@ -201,9 +201,10 @@ priv fn emit_wasm_f16_to_f32_vec(
 }
 
 /// Returns the scalar source register of a same-block `BirOp.LaneSplat` defining `reg` when its
-/// type matches `ctx.parts.scalar` and it has a bound SSA name.
-priv fn lane_splat_scalar_src(ctx: LaneOpCtx, mut fe: FnEmitter, reg: u32) -> Option<u32> {
-    let f = ctx.c.f
+/// type matches `want`, it has a bound SSA name, and it is not redefined after the splat.
+priv fn lane_splat_scalar_src(
+    m: BirModule, f: BirFunction, want: BirScalar, mut fe: FnEmitter, reg: u32,
+) -> Option<u32> {
     let pos = lane_prior_def_cached(f, mut fe.lane_defs, fe.at, reg)?
     let .LaneSplat { dst, src, .. } = f.blocks[pos.block.to_u64()].insts[pos.index].op else {
         return .None
@@ -213,9 +214,12 @@ priv fn lane_splat_scalar_src(ctx: LaneOpCtx, mut fe: FnEmitter, reg: u32) -> Op
     if si >= fe.frame.regs.len() || fe.frame.regs[si].len() == 0 { return .None }
     if si >= f.reg_types.len() { return .None }
     let sty = f.reg_types[si].to_u64()
-    if sty >= ctx.m.types.len() { return .None }
-    let .Scalar { scalar } = ctx.m.types[sty] else { return .None }
-    if scalar != ctx.parts.scalar { return .None }
+    if sty >= m.types.len() { return .None }
+    let .Scalar { scalar } = m.types[sty] else { return .None }
+    if scalar != want { return .None }
+    if lane_prior_def_cached(f, mut fe.lane_defs, fe.at, src) is .Some(src_pos) && src_pos.index > pos.index {
+        return .None
+    }
     .Some(src)
 }
 
@@ -251,9 +255,9 @@ priv fn emit_lane_fma(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opti
     let n = fresh_tmp(mut fe)
     let splat_srcs: Option<(u32, u32, u32)> = if ctx.parts.scalar is .F32 | .F64 {
         match (
-            lane_splat_scalar_src(ctx, mut fe, args[0]),
-            lane_splat_scalar_src(ctx, mut fe, args[1]),
-            lane_splat_scalar_src(ctx, mut fe, args[2]),
+            lane_splat_scalar_src(ctx.m, ctx.c.f, ctx.parts.scalar, mut fe, args[0]),
+            lane_splat_scalar_src(ctx.m, ctx.c.f, ctx.parts.scalar, mut fe, args[1]),
+            lane_splat_scalar_src(ctx.m, ctx.c.f, ctx.parts.scalar, mut fe, args[2]),
         ) {
             (.Some(sa), .Some(sb), .Some(sc)) => .Some((sa, sb, sc))
             _ => .None
