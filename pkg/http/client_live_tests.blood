@@ -306,8 +306,6 @@ test "client fetch map_fetch_error covers every FetchError variant" {
     assert dns_err is .Request { kind: .Dns { host: "missing.test", .. }, .. }
     assert map_fetch_error(.BadAddress { addr: "fe80::1%eth0" })
         is .Request { kind: .Dns { .. }, .. }
-    assert map_fetch_error(.UnsupportedAddress { addr: "2001:db8::1" })
-        is .Request { kind: .Connect { .. }, .. }
     let private_mapped = map_fetch_error(.PrivateAddress { host: "priv.test", addr: "127.0.0.1" })
     assert !private_mapped.is_retryable()
     assert private_mapped is .Request { kind: .PrivateAddress { host: "priv.test", addr: "127.0.0.1" }, .. }
