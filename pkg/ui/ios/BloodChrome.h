@@ -1,6 +1,6 @@
 // Native UIKit chrome helpers for pkg/ui/ios: passthrough overlay view,
-// sRGB color conversion, Liquid Glass / blur effect reconciliation, strict
-// ui.Menu v1 wire decoding and anchor layer, sheet detent configuration, and
+// sRGB color conversion, Liquid Glass / blur effect reconciliation, ui.Menu v1
+// wire framing decoder and anchor layer, sheet detent configuration, and
 // UIAlertController construction.
 #pragma once
 
@@ -28,17 +28,28 @@ void BloodApplyGlassEffect(UIVisualEffectView *view,
                            BOOL capsule,
                            BOOL interactive);
 
-/// Strictly decodes a `ui.Menu` v1 binary wire buffer (pkg/ui/menu.blood) into
-/// a `UIMenu`, matching `ui.decode_menu` validation. Returns nil on empty,
-/// oversized, truncated, unsupported-version, invalid-flag/tag/key-chord,
-/// zero/duplicate item id, invalid UTF-8, hidden/control label scalar,
-/// over-deep, or unbalanced-submenu input.
+/// Decodes a `ui.Menu` v1 binary wire buffer (pkg/ui/menu.blood) into a
+/// `UIMenu`, checking wire framing and safety bounds: version, byte/node/depth/
+/// label-length limits, known tags and item flags, non-zero item IDs, valid
+/// UTF-8 labels, and balanced submenus. Returns nil on malformed input.
+///
+/// Semantic policy (hidden/control label scalars, key-chord validity, and
+/// duplicate item IDs) stays owned by `pkg/ui/menu.blood` (`ui.Menu` /
+/// `ui.decode_menu`) rather than duplicated here. `HAS_KEY` 6-byte suffixes are
+/// skipped and are not attached as `UIKeyCommand` shortcuts.
 UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
                                        NSString * _Nullable title,
                                        void (^ _Nullable onPick)(uint32_t itemId));
 
 /// Reconciles native glass slots (and grouped UIGlassContainerEffect wrappers
-/// on iOS 26+).
+/// on iOS 26+) in `slots` z-order (later entries stack above earlier ones).
+///
+/// When all visible slots in a group share one `clipRect`, the group container
+/// itself is wrapped in a `clipsToBounds` view so its members stay direct
+/// children and still merge. When a group mixes different clips, any partially
+/// clipped member is placed in its own `clipsToBounds` wrapper outside the
+/// group container so it never paints outside its `clipRect`.
+/// `BLOOD_IOS_GLASS_FLAG_PROMINENT` is not yet mapped to a distinct style.
 @interface BloodGlassLayer : UIView
 /// Stage-space rects for visible slots carrying BLOOD_IOS_GLASS_FLAG_BLOCKS_SCROLL,
 /// intersected with `clipRect` when `hasClip` is YES.
@@ -49,7 +60,10 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
 - (void)refreshForEnvironmentChange;
 @end
 
-/// Reconciles PRIMARY_TAP transparent UIButtons and indexes CONTEXT_LONG_PRESS anchors.
+/// Reconciles PRIMARY_TAP transparent UIButtons and indexes CONTEXT_LONG_PRESS
+/// anchors in `anchors` z-order (later entries stack above earlier ones).
+/// Callers that attach anchors inside a scroll proxy should partition anchors by
+/// `BloodMenuAnchor.scrollSlotId` before calling `applyAnchors:`.
 @interface BloodMenuLayer : BloodPassthroughView
 @property(nonatomic, copy, readonly) NSArray<UIButton *> *visiblePrimaryButtons;
 @property(nonatomic, readonly) NSUInteger totalAnchorCount;
@@ -57,7 +71,11 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
 @property(nonatomic, readonly) NSUInteger contextCount;
 
 /// Updates primary-tap buttons and context-menu anchors. Primary-tap anchors
-/// whose `menuWire` fails `BloodDecodeMenuWire` are kept hidden.
+/// whose `menuWire` fails `BloodDecodeMenuWire` or whose clipped rect is under
+/// 1 pt on either axis are hidden. `blockingRects` are enforced per touch point
+/// in `hitTest:withEvent:` for non-OVERLAY anchors so uncovered portions stay
+/// tappable. Actions from removed or wire-replaced anchors are ignored; re-runs
+/// with identical wire dispatch through the latest `onPick`.
 - (void)applyAnchors:(NSArray<BloodMenuAnchor *> *)anchors
        blockingRects:(NSArray<NSValue *> *)blockingRects
               onPick:(void (^ _Nullable)(uint64_t anchorId, uint32_t itemId))onPick;
@@ -69,11 +87,18 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
 /// Identifier used for custom-height sheet detents.
 FOUNDATION_EXPORT UISheetPresentationControllerDetentIdentifier const BloodSheetCustomDetentIdentifier;
 
-/// Configures a UISheetPresentationController from a decoded BloodSheetSpec.
+/// Configures a UISheetPresentationController from a decoded BloodSheetSpec,
+/// ordering `detents` from smallest to largest height as UIKit requires.
+/// Pass the current container/safe-area height in `maximumDetentHeight` (and
+/// re-call on container size changes) so a custom detent is placed on the right
+/// side of `mediumDetent`; the custom resolver also clamps against the live
+/// resolved `mediumDetent` (when active) to preserve ascending order across
+/// mid-transition geometry changes.
 /// `BLOOD_IOS_SHEET_FLAG_GLASS_BACKGROUND` is applied by the hosting sheet
 /// view controller rather than the presentation controller.
 void BloodConfigureSheetPresentation(UISheetPresentationController *sheet,
                                      BloodSheetSpec *spec,
+                                     CGFloat maximumDetentHeight,
                                      BOOL updateSelectedDetent);
 
 /// Builds a UIAlertController (UIAlertControllerStyleAlert) from a decoded
