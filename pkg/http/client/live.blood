@@ -113,7 +113,8 @@ priv fn client_fetch_is_connect_io(err: std.sys.IoError) -> bool {
             code == std.os.ECONNREFUSED
                 || code == std.os.EHOSTUNREACH
                 || code == std.os.ENETUNREACH
-                || code == std.os.EADDRNOTAVAIL,
+                || code == std.os.EADDRNOTAVAIL
+                || code == std.os.EAFNOSUPPORT,
         _ => false,
     }
 }
