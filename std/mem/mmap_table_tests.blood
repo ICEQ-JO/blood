@@ -269,18 +269,21 @@ test "ReadView refuses double close without unmapping recycled VMA and traps use
         assert vb.read_le(0u64, 4u64) == 0x76617262u64
 
         // Stale `va` must trap `use_after_free` on `byte`, `read_le`, and `read_into` even while `vb` occupies the recycled slot.
-        std.test.expect_trap_msg("use_after_free", || {
-            let _ = va.byte(0u64)
-        })
-        std.test.expect_trap_msg("use_after_free", || {
-            let _ = va.read_le(0u64, 4u64)
-        })
-        std.test.expect_trap_msg("use_after_free", || {
-            provide { Arena } {
-                let dst: [u8] = std.slice.new<u8>(4u64, 0u8)
-                let _ = va.read_into(0u64, mut dst)
-            }
-        })
+        // Guard on POSIX targets because `expect_trap_msg` calls `std.test.skip` on non-POSIX, which exits without running `vb.close` or `defer` cleanup.
+        if std.os.target_os() < 2u8 {
+            std.test.expect_trap_msg("use_after_free", || {
+                let _ = va.byte(0u64)
+            })
+            std.test.expect_trap_msg("use_after_free", || {
+                let _ = va.read_le(0u64, 4u64)
+            })
+            std.test.expect_trap_msg("use_after_free", || {
+                provide { Arena } {
+                    let dst: [u8] = std.slice.new<u8>(4u64, 0u8)
+                    let _ = va.read_into(0u64, mut dst)
+                }
+            })
+        }
 
         std.rt.ReadView.close(vb)?
     }
