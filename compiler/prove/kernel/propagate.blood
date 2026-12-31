@@ -149,6 +149,13 @@ pub fn FlowFacts.propagate_edges_with(mut f: FlowFacts, mut sc: DiffScratch) -> 
     bad
 }
 
+/// Tighten a unit-scale `a.root + a.offset != k_aff` by shifting `k_aff` to `k_aff - a.offset`.
+priv fn facts_ne_aff_const(mut f: FlowFacts, a: Aff, k_aff: Aff) -> bool {
+    let .Some(off) = sub_i64(k_aff.offset, a.offset) else { return false }
+    let shifted = Aff { root: k_aff.root, offset: off, scale: k_aff.scale }
+    FlowFacts.ne_const(mut f, a.root, shifted)
+}
+
 priv fn facts_apply_guard_direct(mut f: FlowFacts, cmp: CmpGuard, eff: CmpOp) -> bool {
     let l = cmp.lhs
     let r = cmp.rhs
@@ -163,8 +170,8 @@ priv fn facts_apply_guard_direct(mut f: FlowFacts, cmp: CmpGuard, eff: CmpOp) ->
         }
         CmpOp.Ne => {
             if l.root == r.root && l.scale == r.scale { l.offset == r.offset }
-            else if l.scale == 1 && l.offset == 0 && FlowFacts.ne_const(mut f, l.root, r) { true }
-            else if r.scale == 1 && r.offset == 0 && FlowFacts.ne_const(mut f, r.root, l) { true }
+            else if l.scale == 1 && facts_ne_aff_const(mut f, l, r) { true }
+            else if r.scale == 1 && facts_ne_aff_const(mut f, r, l) { true }
             else { false }
         }
     }

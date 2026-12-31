@@ -128,6 +128,26 @@ priv fn discharge_wrap_sub(
     false
 }
 
+/// Equate a non-wrapping (or surviving checked) unsigned add (`tag = 0`) or sub (`tag = 1`)
+/// result with a dominating `wrap_gvn` entry for the same width and operands so guards proved on
+/// the wrapping root survive when operand narrowing routes a repeated op to the no-wrap path.
+priv fn link_wrap_gvn_result(
+    mut pool: BirPool, mut env: BirEnv, tag: u8, bits: u8, lhs: Aff, rhs: Aff, dst: u32,
+) {
+    let .Some(prev) = vb_wrap_gvn_find(env, tag, bits, lhs, rhs) else { return }
+    let pa = Aff { root: prev, offset: 0 }
+    let same_u = FlowFacts.aff_span(env.facts, pa) is .Some(.Unsigned { bits: pb, .. })
+        && pb == bits
+        && FlowFacts.aff_span(env.facts, lhs) is .Some(.Unsigned { bits: lb, .. }) && lb == bits
+        && FlowFacts.aff_span(env.facts, rhs) is .Some(.Unsigned { bits: rb, .. }) && rb == bits
+    if !same_u { return }
+    let .Some(da) = vb_reg(env, dst) else { return }
+    if vb_aff_eq(da, pa) { return }
+    let _ = FlowFacts.apply_guard_with(
+        mut env.facts, CmpGuard { op: .Eq, lhs: da, rhs: pa }, true, mut pool.sc,
+    )
+}
+
 /// Exact `offset - amount` clamped to `std.i64.MIN` on underflow, staying monotone as `amount` grows.
 priv fn sub_i64_u64_floor(offset: i64, amount: u64) -> i64 {
     let biased = bias_i64(offset)
@@ -478,6 +498,11 @@ priv fn vb_transfer_bin(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunctio
                     _ => vb_fresh_reg(types, f, mut pool, mut env, dst)
                 }
             }
+            if env.wrap_gvn.len() > 0u64 && f.reg_types[dst.to_u64()] == operand_ty {
+                if dt is .Some(.Unsigned { bits, .. }) {
+                    link_wrap_gvn_result(mut pool, mut env, 0u8, bits, la, ra, dst)
+                }
+            }
         }
         compiler.BirBinOp.IntSubChecked | compiler.BirBinOp.IntSubNoWrap => {
             let sub_ls = ls; let sub_rs = rs
@@ -491,7 +516,11 @@ priv fn vb_transfer_bin(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunctio
                     (.Some(Span.Unsigned { bits, .. }), .Some(Span.Unsigned { bits: lb, lo: xl, hi: xh })) if bits == lb => {
                         let q = vb_mint(mut pool, mut env, Option.Some(Span.Unsigned { bits, lo: xl / k.to_u64(), hi: xh / k.to_u64() }))
                         FlowFacts.add_scaled_edge(mut env.facts, q, k, la.root, la.offset)
-                        vb_set_reg(mut env, dst, Aff { root: q, offset: 0, scale: k }); return
+                        vb_set_reg(mut env, dst, Aff { root: q, offset: 0, scale: k })
+                        if env.wrap_gvn.len() > 0u64 && f.reg_types[dst.to_u64()] == operand_ty {
+                            link_wrap_gvn_result(mut pool, mut env, 1u8, bits, la, ra, dst)
+                        }
+                        return
                     }
                     _ => ()
                 }
@@ -540,6 +569,11 @@ priv fn vb_transfer_bin(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunctio
                         vb_bind_span(types, f, mut pool, mut env, dst, if lo <= hi { Option.Some(Span.Signed { bits, lo, hi }) } else { Option<Span>.None })
                     }
                     _ => vb_fresh_reg(types, f, mut pool, mut env, dst)
+                }
+            }
+            if env.wrap_gvn.len() > 0u64 && f.reg_types[dst.to_u64()] == operand_ty {
+                if dt is .Some(.Unsigned { bits, .. }) {
+                    link_wrap_gvn_result(mut pool, mut env, 1u8, bits, la, ra, dst)
                 }
             }
         }
