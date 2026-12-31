@@ -10,6 +10,7 @@ on:
     paths:
       - "pkg/ui/ios/**"
       - "pkg/ui/ios_surface_tests.blood"
+      - "pkg/ui/menu.blood"
       - "pkg/ui/ui_host_abi.h"
       - "pkg/ui/ui_host_abi_gen.h"
       - "pkg/ui/ui_clips.h"

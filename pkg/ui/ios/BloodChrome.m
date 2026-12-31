@@ -348,8 +348,7 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
     return _slotViews.count;
 }
 
-- (UIView *)ensureGroupViewForId:(uint32_t)groupId useGlassContainer:(BOOL)useGlassContainer {
-    NSNumber *key = @(groupId);
+- (UIView *)ensureGroupViewForKey:(NSNumber *)key useGlassContainer:(BOOL)useGlassContainer {
     UIView *existing = _groupViews[key];
     BOOL isEffectView = [existing isKindOfClass:UIVisualEffectView.class];
     if (existing && isEffectView == useGlassContainer) {
@@ -395,58 +394,55 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
     }
 #endif
 
-    // Pass 1: collect blocking rects and detect whether each group shares one clipRect.
+    // Single pass: collect visible slots, blocking rects, and contiguous (groupId, clip) runs.
+    // Splitting on intervening slots or differing clips preserves exact z-order and clipping.
+    NSMutableArray<BloodGlassSlot *> *visibleSlots = [NSMutableArray arrayWithCapacity:_lastSlots.count];
+    NSMutableArray<id> *slotRunKeys = [NSMutableArray arrayWithCapacity:_lastSlots.count];
     NSMutableArray<NSValue *> *blocking = [NSMutableArray array];
-    NSMutableDictionary<NSNumber *, NSValue *> *groupSharedClip = [NSMutableDictionary dictionary];
-    NSMutableSet<NSNumber *> *groupHasUnclipped = [NSMutableSet set];
-    NSMutableSet<NSNumber *> *groupMixedClip = [NSMutableSet set];
+    NSMutableDictionary<NSNumber *, NSNumber *> *groupRunCounts = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSValue *> *groupUnions = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSValue *> *groupClips = [NSMutableDictionary dictionary];
+    BOOL prevGrouped = NO;
+    uint32_t prevGroupId = 0u;
+    BOOL prevHasClip = NO;
+    CGRect prevClip = CGRectZero;
+    NSNumber *curRunKey = nil;
+
     for (BloodGlassSlot *slot in _lastSlots) {
         CGRect vis = visible_rect_for_clip(slot.rect, slot.hasClip, slot.clipRect);
         if (CGRectIsNull(vis)) continue;
+        [visibleSlots addObject:slot];
         if (slot.flags & BLOOD_IOS_GLASS_FLAG_BLOCKS_SCROLL) {
             [blocking addObject:[NSValue valueWithCGRect:vis]];
         }
-        if (!slot.hasGroup) continue;
-        NSNumber *gKey = @(slot.groupId);
-        if ([groupMixedClip containsObject:gKey]) continue;
-        if (!slot.hasClip) {
-            if (groupSharedClip[gKey]) {
-                [groupMixedClip addObject:gKey];
-                [groupSharedClip removeObjectForKey:gKey];
-            } else {
-                [groupHasUnclipped addObject:gKey];
-            }
-        } else if ([groupHasUnclipped containsObject:gKey]) {
-            [groupMixedClip addObject:gKey];
-        } else {
-            NSValue *prevClip = groupSharedClip[gKey];
-            if (!prevClip) {
-                groupSharedClip[gKey] = [NSValue valueWithCGRect:slot.clipRect];
-            } else if (!CGRectEqualToRect(prevClip.CGRectValue, slot.clipRect)) {
-                [groupMixedClip addObject:gKey];
-                [groupSharedClip removeObjectForKey:gKey];
-            }
+        if (!slot.hasGroup) {
+            prevGrouped = NO;
+            curRunKey = nil;
+            [slotRunKeys addObject:NSNull.null];
+            continue;
         }
+        BOOL sameRun = prevGrouped && slot.groupId == prevGroupId &&
+                       slot.hasClip == prevHasClip &&
+                       (!slot.hasClip || CGRectEqualToRect(slot.clipRect, prevClip));
+        if (!sameRun) {
+            NSNumber *gid = @(slot.groupId);
+            uint32_t runIdx = groupRunCounts[gid].unsignedIntValue;
+            groupRunCounts[gid] = @(runIdx + 1u);
+            curRunKey = @(((uint64_t)slot.groupId << 32u) | (uint64_t)runIdx);
+            prevGrouped = YES;
+            prevGroupId = slot.groupId;
+            prevHasClip = slot.hasClip;
+            prevClip = slot.hasClip ? slot.clipRect : CGRectZero;
+        }
+        [slotRunKeys addObject:curRunKey];
+        if (slot.hasClip && !CGRectContainsRect(slot.clipRect, slot.rect)) {
+            groupClips[curRunKey] = [NSValue valueWithCGRect:slot.clipRect];
+        }
+        NSValue *prev = groupUnions[curRunKey];
+        CGRect u = prev ? CGRectUnion(prev.CGRectValue, slot.rect) : slot.rect;
+        groupUnions[curRunKey] = [NSValue valueWithCGRect:u];
     }
     _blockingRects = [blocking copy];
-
-    // Pass 2: compute union rects for slots that remain inside their group container.
-    // In a mixed-clip group, partially clipped members detach into their own clip wrapper.
-    NSMutableDictionary<NSNumber *, NSValue *> *groupUnions = [NSMutableDictionary dictionary];
-    NSMutableSet<NSNumber *> *groupNeedsClip = [NSMutableSet set];
-    for (BloodGlassSlot *slot in _lastSlots) {
-        if (!slot.hasGroup) continue;
-        if (CGRectIsNull(visible_rect_for_clip(slot.rect, slot.hasClip, slot.clipRect))) continue;
-        NSNumber *gKey = @(slot.groupId);
-        BOOL partial = slot.hasClip && !CGRectContainsRect(slot.clipRect, slot.rect);
-        if (partial && [groupMixedClip containsObject:gKey]) continue;
-        if (partial && groupSharedClip[gKey]) {
-            [groupNeedsClip addObject:gKey];
-        }
-        NSValue *prev = groupUnions[gKey];
-        CGRect u = prev ? CGRectUnion(prev.CGRectValue, slot.rect) : slot.rect;
-        groupUnions[gKey] = [NSValue valueWithCGRect:u];
-    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -457,12 +453,13 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
     for (NSNumber *gKey in [groupUnions.allKeys copy]) {
         CGRect u = CGRectInset(groupUnions[gKey].CGRectValue, -8.0, -8.0);
         groupUnions[gKey] = [NSValue valueWithCGRect:u];
-        UIView *gv = [self ensureGroupViewForId:gKey.unsignedIntValue useGlassContainer:useGlassContainer];
+        UIView *gv = [self ensureGroupViewForKey:gKey useGlassContainer:useGlassContainer];
         UIView *gParent = self;
         CGRect gFrame = u;
         UIView *top = gv;
-        if ([groupNeedsClip containsObject:gKey]) {
-            CGRect clip = groupSharedClip[gKey].CGRectValue;
+        NSValue *clipVal = groupClips[gKey];
+        if (clipVal) {
+            CGRect clip = clipVal.CGRectValue;
             [liveGroupClips addObject:gKey];
             UIView *gcv = ensure_clip_view(_groupClipViews, gKey, self, clip);
             gParent = gcv;
@@ -478,13 +475,14 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
         groupTopViews[gKey] = top;
     }
 
-    NSMutableSet<NSNumber *> *liveSlots = [NSMutableSet setWithCapacity:_lastSlots.count];
+    NSMutableSet<NSNumber *> *liveSlots = [NSMutableSet setWithCapacity:visibleSlots.count];
     NSMutableSet<NSNumber *> *liveClips = [NSMutableSet set];
-    NSMutableArray<UIView *> *orderedTop = [NSMutableArray arrayWithCapacity:_lastSlots.count];
+    NSMutableArray<UIView *> *orderedTop = [NSMutableArray arrayWithCapacity:visibleSlots.count];
     NSMutableDictionary<NSNumber *, NSMutableArray<UIView *> *> *orderedGroupChildren = [NSMutableDictionary dictionary];
 
-    for (BloodGlassSlot *slot in _lastSlots) {
-        if (CGRectIsNull(visible_rect_for_clip(slot.rect, slot.hasClip, slot.clipRect))) continue;
+    for (NSUInteger i = 0; i < visibleSlots.count; i++) {
+        BloodGlassSlot *slot = visibleSlots[i];
+        id runObj = slotRunKeys[i];
         NSNumber *sKey = @(slot.slotId);
         [liveSlots addObject:sKey];
         UIVisualEffectView *ev = _slotViews[sKey];
@@ -495,11 +493,10 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
         }
 
         BOOL partial = slot.hasClip && !CGRectContainsRect(slot.clipRect, slot.rect);
-        BOOL inGroup = slot.hasGroup && !(partial && [groupMixedClip containsObject:@(slot.groupId)]);
         UIView *targetParent = self;
         CGRect localRect = slot.rect;
-        if (inGroup) {
-            NSNumber *gKey = @(slot.groupId);
+        if (runObj != NSNull.null) {
+            NSNumber *gKey = (NSNumber *)runObj;
             UIView *gv = _groupViews[gKey];
             CGRect u = groupUnions[gKey].CGRectValue;
             targetParent = [gv isKindOfClass:UIVisualEffectView.class]
@@ -661,7 +658,7 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
 }
 
 - (nullable UIView *)hitTest:(CGPoint)point withEvent:(nullable UIEvent *)event {
-    if (self.hidden || !self.userInteractionEnabled || ![self pointInside:point withEvent:event]) {
+    if (self.hidden || !self.userInteractionEnabled || self.alpha < 0.01 || ![self pointInside:point withEvent:event]) {
         return nil;
     }
     BOOL blocked = point_is_blocked(point, _blockingRects);

@@ -44,11 +44,11 @@ UIMenu * _Nullable BloodDecodeMenuWire(NSData * _Nullable wire,
 /// Reconciles native glass slots (and grouped UIGlassContainerEffect wrappers
 /// on iOS 26+) in `slots` z-order (later entries stack above earlier ones).
 ///
-/// When all visible slots in a group share one `clipRect`, the group container
-/// itself is wrapped in a `clipsToBounds` view so its members stay direct
-/// children and still merge. When a group mixes different clips, any partially
-/// clipped member is placed in its own `clipsToBounds` wrapper outside the
-/// group container so it never paints outside its `clipRect`.
+/// Contiguous visible slots sharing the same `groupId` and clip merge into one
+/// container (wrapped in a `clipsToBounds` view when any member extends outside
+/// the shared `clipRect`, keeping members as direct children). An intervening
+/// slot or differing clip starts a separate container run so `slots` z-order
+/// and clipping are always preserved.
 /// `BLOOD_IOS_GLASS_FLAG_PROMINENT` is not yet mapped to a distinct style.
 @interface BloodGlassLayer : UIView
 /// Stage-space rects for visible slots carrying BLOOD_IOS_GLASS_FLAG_BLOCKS_SCROLL,
